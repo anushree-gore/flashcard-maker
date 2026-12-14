@@ -20,6 +20,23 @@ if "deck_topic" not in st.session_state:
 
 st.title("Flashcard Maker")
 
+if "save_message" in st.session_state:
+    st.success(st.session_state.save_message)
+    del st.session_state.save_message
+
+
+st.sidebar.header("Saved decks")
+saved__files = [f for f in os.listdir(SAVE_FOLDER) if f.endswith(".json")]
+
+if saved__files:
+    chosen = st.sidebar.selectbox("Pick a deck", saved__files)
+    if st.sidebar.button("Load deck"):
+        with open(os.path.join(SAVE_FOLDER, chosen), "r", encoding="utf-8") as f:
+            st.session_state.cards = json.load(f)
+        st.session_state.deck_topic = chosen.replace(".json", "")
+else:
+    st.sidebar.write("No saved decks yet.")
+
 topic = st.text_input("What topic do you want to study?")
 
 if st.button("Make flashcards"):
@@ -63,4 +80,5 @@ if st.session_state.cards:
         with open(filename, "w", encoding="utf-8") as f:
             json.dump(st.session_state.cards, f, indent=2)
 
-        st.success(f"Saved to {filename}")
+        st.session_state.save_message = f"Saved to {filename}"
+        st.rerun()
