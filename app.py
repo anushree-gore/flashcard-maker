@@ -1,6 +1,7 @@
 import streamlit as st
-import llm
-import storage
+import flashcard_generator
+import deck_storage
+import card_view
 
 # Must be the first Streamlit command
 st.set_page_config(page_title="Flashcard Maker", page_icon="📚", layout="centered")
@@ -44,7 +45,7 @@ if "save_message" in st.session_state:
 
 # ---------- Sidebar: load a saved deck ----------
 st.sidebar.header("Saved decks")
-saved_files = storage.list_decks()
+saved_files = deck_storage.list_decks()
 
 if saved_files:
     chosen = st.sidebar.selectbox(
@@ -53,7 +54,7 @@ if saved_files:
         format_func=lambda f: f.replace(".json", ""),
     )
     if st.sidebar.button("Load deck"):
-        st.session_state.cards = storage.load_deck(chosen)
+        st.session_state.cards = deck_storage.load_deck(chosen)
         st.session_state.deck_topic = chosen.replace(".json", "")
         st.session_state.card_index = 0
         st.session_state.show_answer = False
@@ -80,8 +81,8 @@ if submitted:
     else:
         with st.spinner("Thinking..."):
             try:
-                cards = llm.generate_flashcards(topic, num_cards, difficulty)
-            except llm.FlashcardError as e:
+                cards = flashcard_generator.generate_flashcards(topic, num_cards, difficulty)
+            except flashcard_generator.FlashcardError as e:
                 st.error(str(e))
                 st.stop()
 
@@ -104,19 +105,12 @@ with tab_study:
 
         st.progress((index + 1) / total)
 
-        with st.container(border=True):
-            st.caption(f"Card {index + 1} of {total}")
-            st.subheader(card["question"])
-
-            if st.session_state.show_answer:
-                st.info(card["answer"])
-            else:
-                st.write("*Click Flip to reveal the answer.*")
+        card_view.render_card(card, index, total, st.session_state.show_answer)
 
         col1, col2, col3 = st.columns(3)
-        col1.button("⬅️ Previous", on_click=previous_card, disabled=(index == 0))
-        col2.button("🔄 Flip card", on_click=flip_card, type="primary")
-        col3.button("Next ➡️", on_click=next_card, disabled=(index == total - 1))
+        col1.button("⬅️ Previous", on_click=previous_card, disabled=(index == 0), width="stretch")
+        col2.button("🔄 Flip card", on_click=flip_card, type="primary", width="stretch")
+        col3.button("Next ➡️", on_click=next_card, disabled=(index == total - 1), width="stretch")
 
 with tab_all:
     for number, card in enumerate(st.session_state.cards, start=1):
@@ -126,7 +120,7 @@ with tab_all:
 # Only show the save button for new, unsaved decks
 if st.session_state.cards and st.session_state.unsaved:
     if st.button("Save this deck"):
-        path = storage.save_deck(st.session_state.deck_topic, st.session_state.cards)
+        path = deck_storage.save_deck(st.session_state.deck_topic, st.session_state.cards)
         st.session_state.unsaved = False
         st.session_state.save_message = f"Saved to {path}"
         st.rerun()
