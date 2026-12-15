@@ -1,16 +1,9 @@
-import os
-import json
 import streamlit as st
-from dotenv import load_dotenv
-from google import genai
+import llm
+import storage
 
-# Load the API key from .env and create the Gemini client
-load_dotenv()
-client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
-
-# Folder where saved decks will go (created if it doesn't exist)
-SAVE_FOLDER = "decks"
-os.makedirs(SAVE_FOLDER, exist_ok=True)
+# Must be the first Streamlit command
+st.set_page_config(page_title="Flashcard Maker", page_icon="📚", layout="centered")
 
 # Memory that survives re-runs (only set the first time the app runs)
 if "cards" not in st.session_state:
@@ -42,7 +35,7 @@ def flip_card():
     st.session_state.show_answer = not st.session_state.show_answer
 
 
-st.title("Flashcard Maker")
+st.title("📚 Flashcard Maker")
 
 # Show a "saved" message left over from before the re-run
 if "save_message" in st.session_state:
@@ -51,47 +44,52 @@ if "save_message" in st.session_state:
 
 # ---------- Sidebar: load a saved deck ----------
 st.sidebar.header("Saved decks")
-saved_files = [f for f in os.listdir(SAVE_FOLDER) if f.endswith(".json")]
+saved_files = storage.list_decks()
 
 if saved_files:
-    chosen = st.sidebar.selectbox("Pick a deck", saved_files)
+    chosen = st.sidebar.selectbox(
+        "Pick a deck",
+        saved_files,
+        format_func=lambda f: f.replace(".json", ""),
+    )
     if st.sidebar.button("Load deck"):
-        with open(os.path.join(SAVE_FOLDER, chosen), "r", encoding="utf-8") as f:
-            st.session_state.cards = json.load(f)
+        st.session_state.cards = storage.load_deck(chosen)
         st.session_state.deck_topic = chosen.replace(".json", "")
         st.session_state.card_index = 0
         st.session_state.show_answer = False
         st.session_state.unsaved = False
+        st.session_state.topic_input = ""
 else:
     st.sidebar.write("No saved decks yet.")
 
 # ---------- Main page: make new flashcards ----------
-topic = st.text_input("What topic do you want to study?")
+with st.form("topic_form"):
+    topic = st.text_input(
+        "What topic do you want to study?",
+        key="topic_input",
+        placeholder="e.g. Photosynthesis, Python lists, World War II",
+    )
+    col_a, col_b = st.columns(2)
+    num_cards = col_a.slider("Number of cards", 3, 15, 5)
+    difficulty = col_b.selectbox("Difficulty", ["Beginner", "Intermediate", "Advanced"])
+    submitted = st.form_submit_button("Make flashcards")
 
-if st.button("Make flashcards"):
+if submitted:
     if topic.strip() == "":
         st.warning("Please type a topic first.")
     else:
-        prompt = f"""Make 5 flashcards about {topic}.
-Return a JSON list. Each item must have exactly two keys: "question" and "answer".
-Keep each answer short and clear."""
-
         with st.spinner("Thinking..."):
-            response = client.models.generate_content(
-                model="gemini-3.5-flash-lite",
-                contents=prompt,
-                config={"response_mime_type": "application/json"},
-            )
+            try:
+                cards = llm.generate_flashcards(topic, num_cards, difficulty)
+            except llm.FlashcardError as e:
+                st.error(str(e))
+                st.stop()
 
-        try:
-            st.session_state.cards = json.loads(response.text)
-            st.session_state.deck_topic = topic
-            st.session_state.card_index = 0
-            st.session_state.show_answer = False
-            st.session_state.unsaved = True
-        except json.JSONDecodeError:
-            st.error("Gemini's reply wasn't valid JSON. Try again.")
-            st.stop()
+        st.session_state.cards = cards
+        st.session_state.deck_topic = f"{topic} - {difficulty}"
+        st.session_state.card_index = 0
+        st.session_state.show_answer = False
+        st.session_state.unsaved = True
 
 # ---------- Show the cards in two tabs ----------
 tab_study, tab_all = st.tabs(["Study", "All cards"])
@@ -104,36 +102,31 @@ with tab_study:
         index = st.session_state.card_index
         card = st.session_state.cards[index]
 
-        st.write(f"Card {index + 1} of {total}")
-        st.subheader(card["question"])
+        st.progress((index + 1) / total)
 
-        if st.session_state.show_answer:
-            st.write(card["answer"])
+        with st.container(border=True):
+            st.caption(f"Card {index + 1} of {total}")
+            st.subheader(card["question"])
+
+            if st.session_state.show_answer:
+                st.info(card["answer"])
+            else:
+                st.write("*Click Flip to reveal the answer.*")
 
         col1, col2, col3 = st.columns(3)
-        col1.button("Previous", on_click=previous_card, disabled=(index == 0))
-        col2.button("Show / hide answer", on_click=flip_card)
-        col3.button("Next", on_click=next_card, disabled=(index == total - 1))
+        col1.button("⬅️ Previous", on_click=previous_card, disabled=(index == 0))
+        col2.button("🔄 Flip card", on_click=flip_card, type="primary")
+        col3.button("Next ➡️", on_click=next_card, disabled=(index == total - 1))
 
 with tab_all:
     for number, card in enumerate(st.session_state.cards, start=1):
         with st.expander(f"Card {number}: {card['question']}"):
             st.write(card["answer"])
 
-# Only show the save button if there are cards to save
+# Only show the save button for new, unsaved decks
 if st.session_state.cards and st.session_state.unsaved:
     if st.button("Save this deck"):
-        # Build a safe file name: keep only letters, numbers, spaces, - and _
-        name = "".join(
-            c for c in st.session_state.deck_topic if c.isalnum() or c in " -_"
-        ).strip()
-        if name == "":
-            name = "deck"
-
-        filename = os.path.join(SAVE_FOLDER, name + ".json")
-        with open(filename, "w", encoding="utf-8") as f:
-            json.dump(st.session_state.cards, f, indent=2)
-
-        st.session_state.save_message = f"Saved to {filename}"
+        path = storage.save_deck(st.session_state.deck_topic, st.session_state.cards)
         st.session_state.unsaved = False
+        st.session_state.save_message = f"Saved to {path}"
         st.rerun()
